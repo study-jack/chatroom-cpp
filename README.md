@@ -1,6 +1,6 @@
 **C++ 多人聊天室**
 
-小组学习项目，使用 Windows、VS Code、C++17、TCP 和 Winsock 2。
+小组学习项目，使用 Windows、VS、C++17、TCP 和 Winsock 2。
 
 当前阶段：仓库初始化。server.cpp、client.cpp 是待实现的占位文件。
 
