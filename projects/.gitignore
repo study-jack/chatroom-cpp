@@ -1,0 +1,37 @@
+# Visual Studio
+.vs/
+out/
+*.user
+*.suo
+
+# CMake build output
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+
+# Binaries
+*.o
+*.obj
+*.a
+*.so
+*.exe
+*.dll
+*.pdb
+*.ilk
+chatroom_server
+chatroom_client
+
+# SQLite runtime files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# OS and editor
+.DS_Store
+.vscode/
