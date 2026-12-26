@@ -1,5 +1,9 @@
 #include "server/view/view.hpp"
 
+#include<iostream>
+
+using namespace std;
+
 namespace chatroom {
 
 /*
@@ -13,7 +17,7 @@ namespace chatroom {
  */
 void ServerView::show_startup(int port)
 {
-    // TODO: 显示启动信息
+    cout << "服务端已启动,监听端口:" << port << endl;
 }
 
 /*
@@ -27,7 +31,7 @@ void ServerView::show_startup(int port)
  */
 void ServerView::show_shutdown()
 {
-    // TODO: 显示停止信息
+    cout << "服务端已停止\n";
 }
 
 /*
@@ -41,7 +45,7 @@ void ServerView::show_shutdown()
  */
 void ServerView::show_client_connected(int fd)
 {
-    // TODO: 显示连接信息
+    cout << "客户端已连接，fd=" << fd << endl;
 }
 
 /*
@@ -55,7 +59,7 @@ void ServerView::show_client_connected(int fd)
  */
 void ServerView::show_client_disconnected(int fd)
 {
-    // TODO: 显示断开信息
+    cout << "客户端已断开，fd=" << fd << endl;
 }
 
 /*
@@ -69,7 +73,7 @@ void ServerView::show_client_disconnected(int fd)
  */
 void ServerView::show_error(const std::string& message)
 {
-    // TODO: 显示错误信息
+    cerr << "错误:" << message << endl;
 }
 
 /*
@@ -83,7 +87,7 @@ void ServerView::show_error(const std::string& message)
  */
 void ServerView::show_info(const std::string& message)
 {
-    // TODO: 显示普通信息
+    cout << "信息:" << message << endl;
 }
 
 }  // namespace chatroom
