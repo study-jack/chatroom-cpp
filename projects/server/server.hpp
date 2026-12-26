@@ -1,0 +1,76 @@
+#ifndef CHATROOM_SERVER_SERVER_HPP
+#define CHATROOM_SERVER_SERVER_HPP
+
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string>
+#include <vector>
+
+#include "server/account/accountService.hpp"
+#include "server/onlineregistry/onlineRegistry.hpp"
+#include "server/session/session.hpp"
+#include "server/threadpool/threadPool.hpp"
+#include "server/view/view.hpp"
+#include "common/message.hpp"
+
+namespace chatroom {
+
+// V1.0 服务端
+// 线程模型：主线程 accept，连接任务交给 pthread 线程池
+// 所有 *_locked 函数要求调用者已经持有 state_mutex_
+class Server {
+public:
+    explicit Server(int port = 8888, size_t worker_count = 8);
+    ~Server();
+
+    int run();
+    void stop();
+    void set_account_service(AccountService* account_service);
+
+private:
+    Server(const Server&);
+    Server& operator=(const Server&);
+
+    bool start_listening(std::string& error);
+    void accept_loop();
+    void serve_client(Session* session);
+
+    void handle_request_locked(Session* session, const Request& request);
+    void handle_login_locked(Session* session, const Request& request);
+    void handle_register_locked(Session* session, const Request& request);
+    void handle_account_login_locked(Session* session, const Request& request);
+    void handle_public_chat_locked(Session* session, const std::string& text);
+    void handle_private_chat_locked(Session* session,
+                                    const std::string& target,
+                                    const std::string& text);
+    void handle_users_locked(Session* session);
+    void handle_disconnect_locked(Session* session);
+
+    void send_event_locked(Session* session, const Event& event);
+    void send_error_locked(Session* session,
+                           const std::string& code,
+                           const std::string& text);
+    void broadcast_event_locked(const Event& event, Session* exclude = NULL);
+    void notify_join_locked(Session* joined);
+    void notify_leave_locked(Session* left, const std::string& nickname);
+    std::vector<std::string> online_nicknames_locked() const;
+    Event make_system_event_locked(const std::string& text) const;
+
+    int port_;
+    int listen_fd_;
+    uint64_t next_message_id_;
+    volatile bool running_;
+
+    pthread_mutex_t state_mutex_;
+    OnlineRegistry online_;
+    threadPool thread_pool_;
+    ServerView view_;
+
+    // V1.0 使用 SQLite 账号服务；由 main 注入
+    AccountService* account_service_;
+};
+
+}  // namespace chatroom
+
+#endif
