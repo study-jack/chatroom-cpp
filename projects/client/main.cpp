@@ -1,5 +1,6 @@
 #include "client/client.hpp"
 
+#include <signal.h>
 #include <stdlib.h>
 
 /*
@@ -22,9 +23,14 @@ int main(int argc, char** argv)
         host = argv[1];
     }
     if (argc > 2) {
-        port = atoi(argv[2]);
+        char* end = NULL;
+        long value = strtol(argv[2], &end, 10);
+        port = (*end == '\0' && value >= 1 && value <= 65535)
+            ? static_cast<int>(value) : 0;
     }
 
+    // 对端断开时让写入返回错误，由客户端清理连接
+    signal(SIGPIPE, SIG_IGN);
     chatroom::Client client(host, port);
     return client.run();
 }

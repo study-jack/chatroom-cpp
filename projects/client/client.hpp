@@ -24,6 +24,9 @@ private:
     Client& operator=(const Client&);
 
     bool connect_to_server(std::string& error);
+    static void* receiver_entry(void* argument);
+    bool is_running();
+    bool process_input(std::string& line, bool too_long);
     void input_loop();
     void receive_loop();
     void handle_event(const Event& event);
@@ -33,7 +36,9 @@ private:
     std::string host_;
     int port_;
     int fd_;
-    volatile bool running_;
+    bool running_;
+    bool failed_;
+    bool mutex_ready_;
 
     pthread_mutex_t output_mutex_;
     bool logged_in_;
