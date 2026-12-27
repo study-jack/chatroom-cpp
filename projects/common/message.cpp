@@ -1,7 +1,191 @@
 #include "common/message.hpp"
-#include <sys/socket.h>
+
 #include <errno.h>
+#include <limits>
+#include <locale>
+#include <sstream>
+#include <sys/socket.h>
+#include <time.h>
+
 namespace chatroom {
+namespace {
+
+// read_line 已移除行尾。保留水平制表符，拒绝换行、NUL 和终端控制符。
+bool has_control_char(const std::string& line)
+{
+    for (size_t i = 0; i < line.size(); ++i) {
+        unsigned char c = static_cast<unsigned char>(line[i]);
+        if ((c < 0x20 && c != '\t') || c == 0x7F) {
+            return true;
+        }
+        // UTF-8 中的 U+0080 至 U+009F
+        if (c == 0xC2 && i + 1 < line.size() &&
+            static_cast<unsigned char>(line[i + 1]) <= 0x9F) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool reject_request(std::string& error, const char* code)
+{
+    error = code;
+    return false;
+}
+
+// 客户端指令按空白拆分参数，聊天正文保留中间与末尾的空格。
+bool read_request(const std::string& line, Request& req, std::string& error)
+{
+    if (line.size() > kMaxLineBytes) {
+        return reject_request(error, error_code::kLineTooLong);
+    }
+    if (!is_valid_utf8(line)) {
+        return reject_request(error, error_code::kInvalidUtf8);
+    }
+    if (has_control_char(line)) {
+        return reject_request(error, error_code::kBadParams);
+    }
+
+    if (line.empty() || line[0] != '/') {
+        req.type = REQUEST_PUBLIC_CHAT;
+        req.text = line;
+    } else {
+        std::istringstream in(line);
+        in.imbue(std::locale::classic());
+        std::string command, extra;
+        in >> command;
+
+        if (command == "/users") {
+            if (in >> extra) {
+                return reject_request(error, error_code::kBadParams);
+            }
+            req.type = REQUEST_USERS;
+            return true;
+        }
+
+        if (command == "/login" || command == "/register") {
+            std::string name;
+            if (!(in >> name)) {
+                return reject_request(error, error_code::kBadParams);
+            }
+            if (!(in >> req.password)) {
+                if (command == "/register") {
+                    return reject_request(error, error_code::kBadParams);
+                }
+                if (!is_valid_nickname(name)) {
+                    return reject_request(error, error_code::kNicknameInvalid);
+                }
+                req.type = REQUEST_LOGIN;
+                req.nickname = name;
+                return true;
+            }
+            if (in >> extra) {
+                return reject_request(error, error_code::kBadParams);
+            }
+            // 账号登录成功后，用户名也要能用作在线昵称。
+            if (!is_valid_nickname(name)) {
+                return reject_request(error, error_code::kAccountInvalidInput);
+            }
+            req.type = command == "/login" ? REQUEST_ACCOUNT_LOGIN : REQUEST_REGISTER;
+            req.username = name;
+            return true;
+        }
+
+        if (command == "/msg") {
+            if (!(in >> req.target)) {
+                return reject_request(error, error_code::kBadParams);
+            }
+            if (!is_valid_nickname(req.target)) {
+                return reject_request(error, error_code::kNicknameInvalid);
+            }
+            req.type = REQUEST_MSG;
+        } else if (command == "/say") {
+            req.type = REQUEST_SAY;
+        } else {
+            // /help 与 /quit 由客户端本地处理。
+            return reject_request(error, error_code::kUnknownCommand);
+        }
+
+        if (in.eof()) {
+            return reject_request(error, error_code::kBadParams);
+        }
+        std::getline(in >> std::ws, req.text);
+    }
+
+    if (req.text.size() > kMaxMessageBytes) {
+        return reject_request(error, error_code::kMessageTooLong);
+    }
+    if (!is_valid_message(req.text)) {
+        return reject_request(error, error_code::kMessageEmpty);
+    }
+    return true;
+}
+
+bool valid_timestamp(const std::string& value)
+{
+    if (value.size() != 8 || value[2] != ':' || value[5] != ':') {
+        return false;
+    }
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (i != 2 && i != 5 && (value[i] < '0' || value[i] > '9')) {
+            return false;
+        }
+    }
+    return value.compare(0, 2, "23") <= 0 && value[3] <= '5' && value[6] <= '5';
+}
+
+// 仅接受十进制无符号 ID，在乘以 10 前检查是否越界。
+bool parse_id(const std::string& token, uint64_t& id)
+{
+    if (token.empty()) {
+        return false;
+    }
+    id = 0;
+    for (size_t i = 0; i < token.size(); ++i) {
+        if (token[i] < '0' || token[i] > '9') {
+            return false;
+        }
+        const unsigned digit = token[i] - '0';
+        if (id > (std::numeric_limits<uint64_t>::max() - digit) / 10) {
+            return false;
+        }
+        id = id * 10 + digit;
+    }
+    return true;
+}
+
+bool valid_event(const Event& e)
+{
+    switch (e.type) {
+    case EVENT_LOGIN_OK:
+        return is_valid_nickname(e.nickname);
+    case EVENT_REGISTER_OK:
+        return true;
+    case EVENT_CHAT:
+    case EVENT_PRIVATE:
+        return valid_timestamp(e.timestamp) && is_valid_nickname(e.from) &&
+               (e.type == EVENT_CHAT || is_valid_nickname(e.to)) &&
+               is_valid_message(e.text);
+    case EVENT_USER_LIST:
+        for (size_t i = 0; i < e.users.size(); ++i) {
+            if (!is_valid_nickname(e.users[i])) {
+                return false;
+            }
+        }
+        return true;
+    case EVENT_SYSTEM:
+        return valid_timestamp(e.timestamp) && is_valid_message(e.text);
+    case EVENT_ERROR:
+        return !e.code.empty() &&
+               e.code.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+                   == std::string::npos &&
+               (e.text.empty() || is_valid_message(e.text));
+    default:
+        return false;
+    }
+}
+
+}  // namespace
 
 /*
  * 负责人：隔岸观你
@@ -19,8 +203,14 @@ bool parse_client_request(const std::string& line,
                           Request& request,
                           std::string& error_code)
 {
-    // TODO: 解析客户端请求
-    return false;
+    error_code.clear();
+    Request result = Request();
+    if (!read_request(line, result, error_code)) {
+        request = Request();
+        return false;
+    }
+    request = result;
+    return true;
 }
 
 /*
@@ -30,12 +220,60 @@ bool parse_client_request(const std::string& line,
  * 参数：
  *   event 要编码的服务端事件
  * 返回值：
- *   不含换行符的事件文本
+ *   不含换行符的事件文本，事件非法或超长时返回空字符串
  */
 std::string encode_event(const Event& event)
 {
-    // TODO: 编码服务端事件
-    return std::string();
+    // 服务端与客户端共享本文件。固定字段以一个空格分隔，正文放在最后。
+    if (!valid_event(event)) {
+        return std::string();
+    }
+
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    switch (event.type) {
+    case EVENT_LOGIN_OK:
+        out << "LOGIN_OK " << event.nickname;
+        break;
+    case EVENT_REGISTER_OK:
+        out << "REGISTER_OK";
+        break;
+    case EVENT_CHAT:
+    case EVENT_PRIVATE:
+        out << (event.type == EVENT_CHAT ? "CHAT " : "PRIVATE ")
+            << event.id << ' ' << event.timestamp << ' ' << event.from;
+        if (event.type == EVENT_PRIVATE) {
+            out << ' ' << event.to;
+        }
+        out << ' ' << event.text;
+        break;
+    case EVENT_USER_LIST:
+        out << "USER_LIST";
+        for (size_t i = 0; i < event.users.size(); ++i) {
+            out << ' ' << event.users[i];
+            if (out.tellp() > static_cast<std::streamoff>(kMaxLineBytes)) {
+                return std::string();
+            }
+        }
+        break;
+    case EVENT_SYSTEM:
+        out << "SYSTEM " << event.timestamp << ' ' << event.text;
+        break;
+    case EVENT_ERROR:
+        out << "ERROR " << event.code;
+        if (!event.text.empty()) {
+            out << ' ' << event.text;
+        }
+        break;
+    default:
+        return std::string();
+    }
+
+    const std::string line = out.str();
+    if (!out || line.size() > kMaxLineBytes || has_control_char(line)) {
+        return std::string();
+    }
+    return line;
 }
 
 /*
@@ -50,8 +288,62 @@ std::string encode_event(const Event& event)
  */
 bool parse_server_event(const std::string& line, Event& event)
 {
-    // TODO: 解析服务端事件
-    return false;
+    if (line.empty() || line.size() > kMaxLineBytes ||
+        !is_valid_utf8(line) || has_control_char(line)) {
+        return false;
+    }
+
+    // 仅在整行验证通过后写入调用方的对象。
+    Event result = Event();
+    std::istringstream in(line);
+    std::string kind;
+    std::getline(in, kind, ' ');
+
+    if (kind == "LOGIN_OK") {
+        result.type = EVENT_LOGIN_OK;
+        std::getline(in, result.nickname);
+    } else if (kind == "REGISTER_OK" && in.eof()) {
+        result.type = EVENT_REGISTER_OK;
+    } else if (kind == "CHAT" || kind == "PRIVATE") {
+        result.type = kind == "CHAT" ? EVENT_CHAT : EVENT_PRIVATE;
+        std::string id;
+        if (!std::getline(in, id, ' ') || !parse_id(id, result.id) ||
+            !std::getline(in, result.timestamp, ' ') ||
+            !std::getline(in, result.from, ' ')) {
+            return false;
+        }
+        if (result.type == EVENT_PRIVATE && !std::getline(in, result.to, ' ')) {
+            return false;
+        }
+        std::getline(in, result.text);
+    } else if (kind == "USER_LIST") {
+        result.type = EVENT_USER_LIST;
+        while (!in.eof()) {
+            std::string name;
+            if (!std::getline(in, name, ' ') || name.empty()) {
+                return false;
+            }
+            result.users.push_back(name);
+        }
+    } else if (kind == "SYSTEM") {
+        result.type = EVENT_SYSTEM;
+        std::getline(in, result.timestamp, ' ');
+        std::getline(in, result.text);
+    } else if (kind == "ERROR") {
+        result.type = EVENT_ERROR;
+        std::getline(in, result.code, ' ');
+        if (!in.eof() && !std::getline(in, result.text)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    if (!valid_event(result)) {
+        return false;
+    }
+    event = result;
+    return true;
 }
 
 /*
@@ -370,12 +662,19 @@ bool is_valid_message(const std::string& message)
  * 参数：
  *   无
  * 返回值：
- *   HH:MM:SS 格式的时间字符串
+ *   HH:MM:SS 格式的时间字符串，系统调用失败时返回空字符串
  */
 std::string current_time_hhmmss()
 {
-    // TODO: 生成 HH:MM:SS 时间
-    return std::string();
+    const time_t now = time(NULL);
+    struct tm local;
+    char buffer[9];
+
+    if (now == static_cast<time_t>(-1) || localtime_r(&now, &local) == NULL ||
+        strftime(buffer, sizeof(buffer), "%H:%M:%S", &local) != 8) {
+        return std::string();
+    }
+    return buffer;
 }
 
 }  // namespace chatroom
