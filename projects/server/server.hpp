@@ -6,6 +6,12 @@
 #include <stdint.h>
 #include <string>
 #include <vector>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cstring>
 
 #include "server/account/accountService.hpp"
 #include "server/onlineregistry/onlineRegistry.hpp"
@@ -19,6 +25,14 @@ namespace chatroom {
 // V1.0 服务端
 // 线程模型：主线程 accept，连接任务交给 pthread 线程池
 // 所有 *_locked 函数要求调用者已经持有 state_mutex_
+
+//用于将对象和会话的信息打包发给线程池
+struct ClientTask{
+    Server* server;
+    Session* session;
+};
+
+
 class Server {
 public:
     explicit Server(int port = 8888, size_t worker_count = 8);
@@ -27,6 +41,8 @@ public:
     int run();
     void stop();
     void set_account_service(AccountService* account_service);
+    //设置静态桥接函数，用于使用线程池时，将对象的serve_client函数能够传入线程池中
+    static void serve_client_task(void* argument);
 
 private:
     Server(const Server&);
