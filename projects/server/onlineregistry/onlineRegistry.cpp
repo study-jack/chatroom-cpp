@@ -1,5 +1,5 @@
 #include "server/onlineregistry/onlineRegistry.hpp"
-
+#include <utility>
 namespace chatroom {
 
 /*
@@ -15,7 +15,14 @@ namespace chatroom {
 bool OnlineRegistry::add(const std::string& nickname, Session* session)
 {
     // TODO: 添加在线用户
-    return false;
+    if (session == NULL)
+    {
+        return false;
+    }
+
+    return sessions_.insert(
+        std::make_pair(nickname, session)
+    ).second;
 }
 
 /*
@@ -30,7 +37,7 @@ bool OnlineRegistry::add(const std::string& nickname, Session* session)
 bool OnlineRegistry::remove(const std::string& nickname)
 {
     // TODO: 移除在线用户
-    return false;
+    return sessions_.erase(nickname);
 }
 
 /*
@@ -45,7 +52,15 @@ bool OnlineRegistry::remove(const std::string& nickname)
 Session* OnlineRegistry::find(const std::string& nickname) const
 {
     // TODO: 查找在线用户
-    return NULL;
+    std::map<std::string, Session*>::const_iterator it =
+        sessions_.find(nickname);
+
+    if (it == sessions_.end())
+    {
+        return NULL;
+    }
+
+    return it->second;
 }
 
 /*
@@ -60,7 +75,7 @@ Session* OnlineRegistry::find(const std::string& nickname) const
 bool OnlineRegistry::contains(const std::string& nickname) const
 {
     // TODO: 判断昵称是否在线
-    return false;
+    return find(nickname) != NULL;
 }
 
 /*
@@ -75,7 +90,22 @@ bool OnlineRegistry::contains(const std::string& nickname) const
 std::vector<std::string> OnlineRegistry::nicknames() const
 {
     // TODO: 获取在线昵称列表
-    return std::vector<std::string>();
+    // 创建存放昵称的动态数组
+    std::vector<std::string> names;
+
+    // 提前分配足够的存储空间
+    names.reserve(sessions_.size());
+
+    // 定义只读迭代器
+    std::map<std::string, Session*>::const_iterator it;
+
+    // 遍历所有在线用户
+    for (it = sessions_.begin(); it != sessions_.end(); ++it)
+    {
+        names.push_back(it->first);
+    }
+
+    return names;
 }
 
 /*
@@ -89,8 +119,7 @@ std::vector<std::string> OnlineRegistry::nicknames() const
  */
 size_t OnlineRegistry::size() const
 {
-    // TODO: 获取在线用户数量
-    return 0;
+    return sessions_.size();
 }
 
 }  // namespace chatroom

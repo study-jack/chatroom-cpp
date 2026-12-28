@@ -71,6 +71,8 @@ const std::string& Session::nickname() const
 void Session::set_logged_in(const std::string& nickname)
 {
     // TODO: 保存登录状态和昵称
+    logged_in_ = true;
+    nickname_ = nickname;
 }
 
 /*
@@ -85,6 +87,8 @@ void Session::set_logged_in(const std::string& nickname)
 void Session::clear_login()
 {
     // TODO: 清除登录状态和昵称
+    logged_in_ = false;
+    nickname_.clear();
 }
 
 }  // namespace chatroom
