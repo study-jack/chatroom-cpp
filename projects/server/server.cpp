@@ -36,8 +36,10 @@ Server::Server(int port, size_t worker_count)
  */
 Server::~Server()
 {
-    // TODO: 销毁 pthread_mutex_t state_mutex_
     stop();
+    //线程池关闭工作线程
+    thread_pool_.shutdown();
+    //销毁锁
     pthread_mutex_destroy(&state_mutex_);
 }
 
@@ -95,14 +97,25 @@ void Server::stop()
 {
     // TODO: 设置停止标志
     int fd=-1;
+
 	pthread_mutex_lock(&state_mutex_);
     fd=listen_fd_;
     listen_fd_=-1;
 	running_ = false;
+
+    //遍历活跃用户表
+    std::map<int,Session*>::iterator it;
+    for(it=active_sessions_.begin();it!=active_sessions_.end();++it){
+        //切断连接
+        if(it->second!=NULL)shutdown(it->second->fd(),SHUT_RDWR);
+    }
 	pthread_mutex_unlock(&state_mutex_);
-    //关机
+
+    //切断监听
     if (fd>=0){
+        //先切断双方连接
         shutdown(fd, SHUT_RDWR);
+        //close自己线程的fd
         close(fd);
     }
 }
@@ -135,7 +148,7 @@ bool Server::start_listening(std::string& error)
     // TODO: 创建监听 socket
     //检查端口范围
     error.clear();
-    if(port_<=0||port_>=65535){
+    if(port_<=0||port_>65535){
         error="端口范围不合法";
         return false;
     }
@@ -172,7 +185,7 @@ bool Server::start_listening(std::string& error)
     }
 
     //启动监听
-    if(listen(fd,16)<0){
+    if(listen(fd,66)<0){
         error=std::string("listen失败:")+strerror(errno);
         close(fd);
         return false;
@@ -231,6 +244,11 @@ void Server::accept_loop()
         //成功接收客户端套接字，创建会话
         Session* session=new Session(client_fd);
 
+        //将所有已连接客户端加入活跃用户表，以在关闭服务端时切断连接
+        pthread_mutex_lock(&state_mutex_);
+        active_sessions_[client_fd]=session;
+        pthread_mutex_unlock(&state_mutex_);
+
         //打包任务信息
         ClientTask*task=new ClientTask;
         task->server=this;
@@ -274,7 +292,7 @@ void Server::serve_client(Session* session)
     while (true){
         std::string line;
 
-        //读取信息
+        //阻塞读取信息
         LineReadResult result=read_line(session->fd(),line);
 
         //处理读取结果
@@ -311,12 +329,15 @@ void Server::serve_client(Session* session)
 
     }
 
-    //关闭客户端套接字，处理客户端下线事宜
-    if(session->fd()>=0)close(session->fd());
-
+    //先处理客户端下线，借fd将用户移除活跃用户表
     pthread_mutex_lock(&state_mutex_);
     handle_disconnect_locked(session);
+    active_sessions_.erase(session->fd());
     pthread_mutex_unlock(&state_mutex_);
+
+    //后关闭客户端套接字
+    if(session->fd()>=0)close(session->fd());
+
 }
 
 /*

@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <cstring>
+#include <map>
 
 #include "server/account/accountService.hpp"
 #include "server/onlineregistry/onlineRegistry.hpp"
@@ -26,16 +27,11 @@ namespace chatroom {
 // 线程模型：主线程 accept，连接任务交给 pthread 线程池
 // 所有 *_locked 函数要求调用者已经持有 state_mutex_
 
-//用于将对象和会话的信息打包发给线程池
-struct ClientTask{
-    Server* server;
-    Session* session;
-};
 
 
 class Server {
 public:
-    explicit Server(int port = 8888, size_t worker_count = 8);
+    explicit Server(int port = 8888, size_t worker_count = 32);
     ~Server();
 
     int run();
@@ -83,8 +79,17 @@ private:
     threadPool thread_pool_;
     ServerView view_;
 
+    //为了在服务端关闭时断开所有客户端连接(包括tcp连接成功但未登录，被read_line阻塞的客户端)，引入活跃用户表
+    std::map<int,Session*>active_sessions_;
+
     // V1.0 使用 SQLite 账号服务；由 main 注入
     AccountService* account_service_;
+};
+
+//用于将对象和会话的信息打包发给线程池
+struct ClientTask{
+    Server* server;
+    Session* session;
 };
 
 }  // namespace chatroom
