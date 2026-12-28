@@ -84,14 +84,7 @@ threadPool::threadPool(int threadPoolSize)
  */
 threadPool::~threadPool()
 {
-    // TODO: 停止线程池并销毁 pthread 锁和条件变量
-    pthread_mutex_lock(&task_mutex);
-    stop = true;
-    pthread_cond_broadcast(&task_condition);
-    pthread_mutex_unlock(&task_mutex);
-    for (size_t i = 0; i < workers.size(); ++i) {
-        pthread_join(workers[i], NULL);
-    }
+    shutdown();
     pthread_mutex_destroy(&task_mutex);
     pthread_cond_destroy(&task_condition);
 }
@@ -121,6 +114,28 @@ void threadPool::addTask(TaskFunction function, void* argument)
         pthread_cond_signal(&task_condition);
     }
     pthread_mutex_unlock(&task_mutex);
+}
+
+/*
+ * 负责人：段
+ * 功能：
+ *   1. 停止线程池，处理完队列剩余任务并回收所有工作线程
+ * 参数：
+ *   无
+ * 返回值：
+ *   无
+ */
+void threadPool::shutdown()
+{
+    pthread_mutex_lock(&task_mutex);
+    stop = true;
+    pthread_cond_broadcast(&task_condition);
+    pthread_mutex_unlock(&task_mutex);
+
+    for (size_t i = 0; i < workers.size(); ++i) {
+        pthread_join(workers[i], NULL);
+    }
+    workers.clear();
 }
 
 }  // namespace chatroom
