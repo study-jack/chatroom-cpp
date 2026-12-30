@@ -16,6 +16,7 @@ Server::Server(int port, size_t worker_count)
     : port_(port),
       listen_fd_(-1),
       next_message_id_(1),
+      next_id_(1),
       running_(false),
       thread_pool_(static_cast<int>(worker_count)),
       account_service_(NULL)
@@ -46,6 +47,21 @@ Server::~Server()
 /*
  * 负责人：青麈舰
  * 功能：
+ *   1. 辅助函数，将fd设置成非阻塞
+ * 参数：
+ *   fd
+ * 返回值：
+ *   是否成功
+ */
+static bool set_nonblock(int fd)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+/*
+ * 负责人：青麈舰
+ * 功能：
  *   1. 启动监听和线程池，进入 accept 循环
  * 参数：
  *   无
@@ -54,31 +70,92 @@ Server::~Server()
  */
 int Server::run()
 {
-    // TODO: 启动服务端
     std::string error;
 
-    //启动监听并打印前端信息
-    if (!start_listening(error)){
+    //创建监听套接字
+    if (!start_listening(error)) {
         view_.show_error(error);
+        return 1;
+    }
+
+    //设置监听套接字为非阻塞
+    if (!set_nonblock(listen_fd_)) {
+        view_.show_error("监听 socket 非阻塞设置失败");
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return 1;
+    }
+
+    //创建epoll对象内fd
+    if (!epoll_.create()) {
+        view_.show_error("epoll 创建失败");
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return 1;
+    }
+
+    //注册监听套接字
+    //data传NULL，表示监听套接字
+    if (!epoll_.add(listen_fd_, EPOLLIN, NULL)) {
+        view_.show_error("监听 socket 注册 epoll 失败");
+        epoll_.close();
+        close(listen_fd_);
+        listen_fd_ = -1;
         return 1;
     }
 
     pthread_mutex_lock(&state_mutex_);
     running_ = true;
     pthread_mutex_unlock(&state_mutex_);
-    //显示监听启动信息
+
     view_.show_startup(port_);
-    //开启accept循环
-    accept_loop();
 
-    int fd = -1;
+    while (true) {
+        bool is_running;
 
-    pthread_mutex_lock(&state_mutex_);
-    fd = listen_fd_;
+        //设置运行状态
+        pthread_mutex_lock(&state_mutex_);
+        is_running = running_;
+        pthread_mutex_unlock(&state_mutex_);
+
+        if (!is_running) {
+            break;
+        }
+
+        EpollEvent events[64];
+        //等待事件，最多等1s
+        int n = epoll_.wait(events, 64, 1000);
+
+        //错误
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+
+        //逐个处理已经发生的事件
+        for (int i = 0; i < n; ++i) {
+            if (events[i].data == NULL) {
+                //监听并连接
+                accept_clients();
+            }
+            else {
+                //客户端事件
+                Session* session = static_cast<Session*>(events[i].data);
+                handle_io(session, events[i].events);
+            }
+        }
+    }
+
+    //退出清理
+    close(listen_fd_);
     listen_fd_ = -1;
-    pthread_mutex_unlock(&state_mutex_);
 
-    if (fd >= 0)close(fd);
+    thread_pool_.shutdown();
+    cleanup_sessions();
+
+    epoll_.close();
 
     view_.show_shutdown();
     return 0;
@@ -95,29 +172,9 @@ int Server::run()
  */
 void Server::stop()
 {
-    // TODO: 设置停止标志
-    int fd=-1;
-
-	pthread_mutex_lock(&state_mutex_);
-    fd=listen_fd_;
-    listen_fd_=-1;
-	running_ = false;
-
-    //遍历活跃用户表
-    std::map<int,Session*>::iterator it;
-    for(it=active_sessions_.begin();it!=active_sessions_.end();++it){
-        //切断连接
-        if(it->second!=NULL)shutdown(it->second->fd(),SHUT_RDWR);
-    }
-	pthread_mutex_unlock(&state_mutex_);
-
-    //切断监听
-    if (fd>=0){
-        //先切断双方连接
-        shutdown(fd, SHUT_RDWR);
-        //close自己线程的fd
-        close(fd);
-    }
+    pthread_mutex_lock(&state_mutex_);
+    running_ = false;
+    pthread_mutex_unlock(&state_mutex_);
 }
 
 /*
@@ -205,140 +262,343 @@ bool Server::start_listening(std::string& error)
  * 返回值：
  *   无
  */
-void Server::accept_loop()
-{
-    // TODO: 接受连接并提交会话任务
+void Server::accept_clients(){
+    //非阻塞监听
     while(true){
-        bool is_running=false;
-        int listen_fd=-1;
+        int fd=accept(listen_fd_,NULL,NULL);
 
-        //检测服务端是否在运行
-        pthread_mutex_lock(&state_mutex_);
-        is_running=running_;
-        listen_fd=listen_fd_;
-        pthread_mutex_unlock(&state_mutex_);
-
-        if(!is_running||listen_fd<0){
+        if(fd<0){
+            //被信号打断重试
+            if (errno==EINTR)continue;
+            //没有更多连接
+            if (errno==EAGAIN||errno==EWOULDBLOCK)break;
             break;
         }
 
-        //客户端地址信息
-        struct sockaddr_in client_address;
-        socklen_t client_address_length=sizeof(client_address);
-        
-        //阻塞连接，创建客户端套接字描述符
-        int client_fd=accept(listen_fd,
-                            (struct sockaddr*)&client_address,
-                            &client_address_length);
+        //将新客户端socket设置为非阻塞
+        set_nonblock(fd);
 
-        //当accept失败
-        if(client_fd<0){
-            //因为对服务端的操作而终端accept
-            if(errno==EINTR){
-                continue;
-            }
-            //其他错误
-            break;
-        }
+        Session* session=new Session(fd);
+        session->id_=next_id_++;            //分配唯一连接编号
 
-        //成功接收客户端套接字，创建会话
-        Session* session=new Session(client_fd);
-
-        //将所有已连接客户端加入活跃用户表，以在关闭服务端时切断连接
+        //放入map以供线程池查找
         pthread_mutex_lock(&state_mutex_);
-        active_sessions_[client_fd]=session;
+        sessions_[session->id_]=session;
         pthread_mutex_unlock(&state_mutex_);
 
-        //打包任务信息
-        ClientTask*task=new ClientTask;
-        task->server=this;
-        task->session=session;
-
-        //将任务放进线程池任务队列
-        thread_pool_.addTask(Server::serve_client_task,task);
+        //注册到 epoll
+        epoll_.add(fd,EPOLLIN,session);
     }
 }
-/*
- * 负责人：青麈舰
- * 功能：
- *   1. 桥接函数，用于调用server_cilent成员函数
- * 参数：
- *   任务指针
- * 返回值：
- *   无
- */
-void Server::serve_client_task(void* argument){
-    //创建对象指针并将参数转化为对象类型的指针赋值给局部变量
-    ClientTask* task=static_cast<ClientTask*>(argument);
-    task->server->serve_client(task->session);
-
-    //分别释放task申请的内存
-    delete task->session;
-    delete task;
-}
 
 /*
  * 负责人：青麈舰
  * 功能：
- *   1. 在 pthread 工作线程中读取并处理一个连接
+ *   1. 读取客户端请求
  * 参数：
- *   session 需要处理的连接会话
+ *   Session指针
  * 返回值：
- *   无
+ *   是否成功
  */
-void Server::serve_client(Session* session)
+bool Server::read_client(Session* session)
 {
-    // TODO: 读取请求并处理
-    while (true){
-        std::string line;
+    char buf[4096];
 
-        //阻塞读取信息
-        LineReadResult result=read_line(session->fd(),line);
+    //循环recv直到缓存区空
+    while (true) {
+        ssize_t n=recv(session->fd(),buf,sizeof(buf),0);
 
-        //处理读取结果
-        if(result==LINE_TOO_LONG){
-            //加锁来发送错误信息
-            pthread_mutex_lock(&state_mutex_);
-            send_error_locked(session,error_code::kLineTooLong,"消息过长");
-            pthread_mutex_unlock(&state_mutex_);
+        if(n>0){
+            //追加到输入缓冲区
+            session->inbuf_.append(buf,static_cast<size_t>(n));
             continue;
         }
-
-        //LINE_CLOSED||LINE_ERROR
-        if(result!=LINE_OK)break;
-
-        //解析客户端请求
-        Request request;
-        std::string parse_error;
-        if(!parse_client_request(line,request,parse_error)){
-            //先设置成默认值请求参数错误
-            std::string code=error_code::kBadParams;
-            //若有具体错误信息，赋值给code
-            if(!parse_error.empty())code=parse_error;
-            //发送错误信息
-            pthread_mutex_lock(&state_mutex_);
-            send_error_locked(session,code,"请求格式错误");
-            pthread_mutex_unlock(&state_mutex_);
-            continue;
-        }
-
-        //请求没有错误，正常处理客户端请求
-        pthread_mutex_lock(&state_mutex_);
-        handle_request_locked(session, request);
-        pthread_mutex_unlock(&state_mutex_);
-
+        if (n==0)return false;                          //客户端关闭连接
+        if (errno==EINTR) continue;
+        if (errno==EAGAIN||errno==EWOULDBLOCK)break;    //读完了,等待下一次epoll通知
+        return false;                                   //读取错误
     }
 
-    //先处理客户端下线，借fd将用户移除活跃用户表
+    //从输入缓冲区中拆出所有完整行
+    while (true) {
+        size_t p=session->inbuf_.find('\n');
+
+        if(p==std::string::npos){
+            //没有完整行,防止无限增长
+            if (session->inbuf_.size() > 4096)return false;
+            break;
+        }
+
+        std::string line=session->inbuf_.substr(0,p);
+        session->inbuf_.erase(0,p+1);
+
+        enqueue_request(session, line);
+    }
+
+    return true;
+}
+
+/*
+ * 负责人：青麈舰
+ * 功能：
+ *   1. 处理事件种类
+ * 参数：
+ *   Session指针 事件
+ * 返回值：
+ *   无
+ */
+void Server::handle_io(Session* session, uint32_t events)
+{
+    //可读事件,读取并拆行
+    if(events&EPOLLIN){
+        if(!read_client(session)){
+            close_session(session);
+            return;
+        }
+    }
+
+    // 错误或挂断事件
+    if(events&(EPOLLERR|EPOLLHUP))close_session(session);
+}
+/*
+ * 负责人：青麈舰
+ * 功能：
+ *   1. 将客户端请求交给线程池
+ * 参数：
+ *   Session指针 请求
+ * 返回值：
+ *   是否成功
+ */
+void Server::enqueue_request(Session* session,
+                             const std::string& line)
+{
+    bool start_task=false;
+    uint64_t session_id = 0;
+
     pthread_mutex_lock(&state_mutex_);
-    handle_disconnect_locked(session);
-    active_sessions_.erase(session->fd());
+    session->reqs_.push(line);
+    session_id=session->id_;
+
+    if(!session->busy_){
+        session->busy_=true;
+        start_task=true;
+    }
     pthread_mutex_unlock(&state_mutex_);
 
-    //后关闭客户端套接字
-    if(session->fd()>=0)close(session->fd());
-
+    if(start_task){
+        SessionTask* task=new SessionTask;
+        task->server=this;
+        task->id=session_id;
+        thread_pool_.addTask(Server::session_task, task);
+    }
 }
+/*
+ * 负责人：青麈舰
+ * 功能：
+ *   1. 桥接函数，用于将任务打包给线程池
+ * 参数：
+ *   任务
+ * 返回值：
+ *   无
+ */
+void Server::session_task(void* argument)
+{
+    SessionTask* task=static_cast<SessionTask*>(argument);
+    //处理请求
+    task->server->process_session(task->id);
+
+    delete task;
+}
+/*
+ * 负责人：青麈舰
+ * 功能：
+ *   1. 处理请求
+ * 参数：
+ *   会话id
+ * 返回值：
+ *   无
+ */
+void Server::process_session(uint64_t id)
+{
+    while(true){
+        Session* session;
+        std::string line;
+
+        pthread_mutex_lock(&state_mutex_);
+
+        std::map<uint64_t,Session*>::iterator it=sessions_.find(id);
+
+        if (it==sessions_.end()) {
+            pthread_mutex_unlock(&state_mutex_);
+            return;
+        }
+
+        session=it->second;
+
+        if (session->reqs_.empty()) {
+            session->busy_=false;
+            pthread_mutex_unlock(&state_mutex_);
+            return;
+        }
+
+        line=session->reqs_.front();
+        session->reqs_.pop();
+
+        Request request;
+        std::string error;
+
+        if(!parse_client_request(line, request, error)){
+            send_error_locked(session,error.empty()? error_code::kBadParams:error,"请求格式错误");
+        }
+        else handle_request_locked(session, request);
+
+        pthread_mutex_unlock(&state_mutex_);
+    }
+}
+
+// /*
+//  * 负责人：青麈舰
+//  * 功能：
+//  *   1. 运行主线程 accept 循环
+//  * 参数：
+//  *   无
+//  * 返回值：
+//  *   无
+//  */
+// void Server::accept_loop()
+// {
+//     // TODO: 接受连接并提交会话任务
+//     while(true){
+//         bool is_running=false;
+//         int listen_fd=-1;
+
+//         //检测服务端是否在运行
+//         pthread_mutex_lock(&state_mutex_);
+//         is_running=running_;
+//         listen_fd=listen_fd_;
+//         pthread_mutex_unlock(&state_mutex_);
+
+//         if(!is_running||listen_fd<0){
+//             break;
+//         }
+
+//         //客户端地址信息
+//         struct sockaddr_in client_address;
+//         socklen_t client_address_length=sizeof(client_address);
+        
+//         //阻塞连接，创建客户端套接字描述符
+//         int client_fd=accept(listen_fd,
+//                             (struct sockaddr*)&client_address,
+//                             &client_address_length);
+
+//         //当accept失败
+//         if(client_fd<0){
+//             //因为对服务端的操作而终端accept
+//             if(errno==EINTR){
+//                 continue;
+//             }
+//             //其他错误
+//             break;
+//         }
+
+//         //成功接收客户端套接字，创建会话
+//         Session* session=new Session(client_fd);
+
+//         //将所有已连接客户端加入活跃用户表，以在关闭服务端时切断连接
+//         pthread_mutex_lock(&state_mutex_);
+//         active_sessions_[client_fd]=session;
+//         pthread_mutex_unlock(&state_mutex_);
+
+//         //打包任务信息
+//         ClientTask*task=new ClientTask;
+//         task->server=this;
+//         task->session=session;
+
+//         //将任务放进线程池任务队列
+//         thread_pool_.addTask(Server::serve_client_task,task);
+//     }
+// }
+// /*
+//  * 负责人：青麈舰
+//  * 功能：
+//  *   1. 桥接函数，用于调用server_cilent成员函数
+//  * 参数：
+//  *   任务指针
+//  * 返回值：
+//  *   无
+//  */
+// void Server::serve_client_task(void* argument){
+//     //创建对象指针并将参数转化为对象类型的指针赋值给局部变量
+//     ClientTask* task=static_cast<ClientTask*>(argument);
+//     task->server->serve_client(task->session);
+
+//     //分别释放task申请的内存
+//     delete task->session;
+//     delete task;
+// }
+
+// /*
+//  * 负责人：青麈舰
+//  * 功能：
+//  *   1. 在 pthread 工作线程中读取并处理一个连接
+//  * 参数：
+//  *   session 需要处理的连接会话
+//  * 返回值：
+//  *   无
+//  */
+// void Server::serve_client(Session* session)
+// {
+//     // TODO: 读取请求并处理
+//     while (true){
+//         std::string line;
+
+//         //阻塞读取信息
+//         LineReadResult result=read_line(session->fd(),line);
+
+//         //处理读取结果
+//         if(result==LINE_TOO_LONG){
+//             //加锁来发送错误信息
+//             pthread_mutex_lock(&state_mutex_);
+//             send_error_locked(session,error_code::kLineTooLong,"消息过长");
+//             pthread_mutex_unlock(&state_mutex_);
+//             continue;
+//         }
+
+//         //LINE_CLOSED||LINE_ERROR
+//         if(result!=LINE_OK)break;
+
+//         //解析客户端请求
+//         Request request;
+//         std::string parse_error;
+//         if(!parse_client_request(line,request,parse_error)){
+//             //先设置成默认值请求参数错误
+//             std::string code=error_code::kBadParams;
+//             //若有具体错误信息，赋值给code
+//             if(!parse_error.empty())code=parse_error;
+//             //发送错误信息
+//             pthread_mutex_lock(&state_mutex_);
+//             send_error_locked(session,code,"请求格式错误");
+//             pthread_mutex_unlock(&state_mutex_);
+//             continue;
+//         }
+
+//         //请求没有错误，正常处理客户端请求
+//         pthread_mutex_lock(&state_mutex_);
+//         handle_request_locked(session, request);
+//         pthread_mutex_unlock(&state_mutex_);
+
+//     }
+
+//     //先处理客户端下线，借fd将用户移除活跃用户表
+//     pthread_mutex_lock(&state_mutex_);
+//     handle_disconnect_locked(session);
+//     active_sessions_.erase(session->fd());
+//     pthread_mutex_unlock(&state_mutex_);
+
+//     //后关闭客户端套接字
+//     if(session->fd()>=0)close(session->fd());
+
+// }
 
 /*
  * 负责人：青麈舰
@@ -777,10 +1037,77 @@ void Server::send_event_locked(Session* session, const Event& event)
     // TODO: 发送事件
     //将事件转成协议文本
     std::string line=encode_event(event);
+    line.push_back('\n');
     //将文本写入会话套接字
-    write_line(session->fd(),line);
-}
+    //非阻塞
+    size_t sent=0;
+    while(sent<line.size()){
+        ssize_t n=send(session->fd(),line.data()+sent,line.size()-sent,MSG_NOSIGNAL | MSG_DONTWAIT);
 
+        if (n>0){
+            sent+=static_cast<size_t>(n);
+            continue;
+        }
+
+        if (n < 0 && errno == EINTR)continue;
+
+        shutdown(session->fd(),SHUT_RDWR);
+        return;
+    }
+}
+/*
+ * 负责人：青麈舰
+ * 功能：
+ *   1. 关闭连接，清理session
+ * 参数：
+ *   无
+ * 返回值：
+ *   无
+ */
+void Server::close_session(Session* session)
+{
+    int fd = session->fd();
+    uint64_t session_id=session->id_;
+
+    pthread_mutex_lock(&state_mutex_);
+
+    //如果用户已登录,从在线表移除并通知其他人
+    handle_disconnect_locked(session);
+
+    //工作线程按id查找时就找不到了
+    sessions_.erase(session_id);
+
+    pthread_mutex_unlock(&state_mutex_);
+
+    //从epoll移除,再关闭fd
+    epoll_.remove(fd);
+    close(fd);
+
+    delete session;
+}
+/*
+ * 负责人：青麈舰
+ * 功能：
+ *   1. 关闭所有连接，清理所有session
+ * 参数：
+ *   无
+ * 返回值：
+ *   无
+ */
+void Server::cleanup_sessions()
+{
+    std::map<uint64_t, Session*>::iterator it;
+
+    for (it = sessions_.begin(); it != sessions_.end(); ++it) {
+        int fd = it->second->fd();
+
+        epoll_.remove(fd);
+        close(fd);
+        delete it->second;
+    }
+
+    sessions_.clear();
+}
 /*
  * 负责人：青麈舰
  * 功能：
