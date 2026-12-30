@@ -36,6 +36,9 @@ public:
     explicit threadPool(int threadPoolSize);
     ~threadPool();
 
+    // 停止线程池，处理完队列剩余任务并回收所有工作线程
+    void shutdown();
+
     // 添加一个任务；任务由 function(argument) 执行
     void addTask(TaskFunction function, void* argument);
 };
