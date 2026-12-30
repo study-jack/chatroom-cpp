@@ -1,5 +1,12 @@
 #include "server/epoll/epoll.hpp"
 
+#include <sys/epoll.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+#include <vector>
+
 namespace chatroom {
 
 /*
@@ -12,9 +19,8 @@ namespace chatroom {
  *   无
  */
 Epoll::Epoll()
-    : epoll_fd_(-1)
 {
-    // TODO: 初始化 epoll 对象
+    epoll_fd_ = -1;
 }
 
 /*
@@ -28,7 +34,9 @@ Epoll::Epoll()
  */
 Epoll::~Epoll()
 {
-    // TODO: 关闭 epoll 文件描述符
+    if (epoll_fd_ >= 0) {
+        close();
+    }
 }
 
 /*
@@ -42,7 +50,14 @@ Epoll::~Epoll()
  */
 bool Epoll::create()
 {
-    // TODO: 调用 epoll_create/epoll_create1
+    if (epoll_fd_ >= 0) {
+        close();
+    }
+
+    epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
+    if (epoll_fd_ >= 0) {
+        return true;
+    }
     return false;
 }
 
@@ -59,7 +74,13 @@ bool Epoll::create()
  */
 bool Epoll::add(int fd, unsigned int events, void* data)
 {
-    // TODO: 调用 epoll_ctl(EPOLL_CTL_ADD)
+    struct epoll_event ev;
+    memset(&ev,0,sizeof(ev));
+    ev.events = events;
+    ev.data.ptr =data;
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &ev) == 0) {
+        return true;
+    }
     return false;
 }
 
@@ -76,7 +97,13 @@ bool Epoll::add(int fd, unsigned int events, void* data)
  */
 bool Epoll::modify(int fd, unsigned int events, void* data)
 {
-    // TODO: 调用 epoll_ctl(EPOLL_CTL_MOD)
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = events;
+    ev.data.ptr = data;
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) == 0) {
+        return true;
+    }
     return false;
 }
 
@@ -91,7 +118,9 @@ bool Epoll::modify(int fd, unsigned int events, void* data)
  */
 bool Epoll::remove(int fd)
 {
-    // TODO: 调用 epoll_ctl(EPOLL_CTL_DEL)
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, NULL) == 0) {
+        return true;
+    }
     return false;
 }
 
@@ -108,8 +137,22 @@ bool Epoll::remove(int fd)
  */
 int Epoll::wait(EpollEvent* events, int max_events, int timeout_ms)
 {
-    // TODO: 调用 epoll_wait
-    return -1;
+    if (epoll_fd_ < 0 || events == NULL || max_events <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    std::vector<struct epoll_event> raw(static_cast<size_t>(max_events));
+    int num = epoll_wait(epoll_fd_, &raw[0], max_events, timeout_ms);
+    if (num < 0) {
+        return -1;
+    }
+
+    for (int i = 0; i < num; ++i) {
+        events[i].events =raw[i].events;
+        events[i].data = raw[i].data.ptr;
+    }
+    return num;
 }
 
 /*
@@ -123,7 +166,11 @@ int Epoll::wait(EpollEvent* events, int max_events, int timeout_ms)
  */
 void Epoll::close()
 {
-    // TODO: close epoll_fd_
+    if (epoll_fd_ >= 0) {
+        ::close(epoll_fd_);
+        epoll_fd_ = -1;
+    }
 }
 
 }  // namespace chatroom
+
