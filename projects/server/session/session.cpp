@@ -13,7 +13,9 @@ namespace chatroom {
  */
 Session::Session(int fd)
     : fd_(fd),
-      logged_in_(false)
+      logged_in_(false),
+      id_(0),
+      busy_(false)
 {
 }
 
