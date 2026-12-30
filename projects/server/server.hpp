@@ -80,7 +80,7 @@ private:
     void enqueue_request(Session* session, const std::string& line);
     void process_session(uint64_t id);
     void cleanup_sessions();
-    
+
     std::vector<std::string> online_nicknames_locked() const;
     Event make_system_event_locked(const std::string& text) const;
 

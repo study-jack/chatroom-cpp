@@ -16,9 +16,9 @@ Server::Server(int port, size_t worker_count)
     : port_(port),
       listen_fd_(-1),
       next_message_id_(1),
-      next_id_(1),
       running_(false),
       thread_pool_(static_cast<int>(worker_count)),
+      next_id_(1),
       account_service_(NULL)
       //初始化列表
 {
@@ -276,18 +276,25 @@ void Server::accept_clients(){
         }
 
         //将新客户端socket设置为非阻塞
-        set_nonblock(fd);
+        if (!set_nonblock(fd)) {
+            close(fd);
+            continue;
+        }
 
         Session* session=new Session(fd);
         session->id_=next_id_++;            //分配唯一连接编号
+
+        // 只有主线程处理 epoll 事件，注册成功后再把会话交给工作线程。
+        if (!epoll_.add(fd, EPOLLIN, session)) {
+            close(fd);
+            delete session;
+            continue;
+        }
 
         //放入map以供线程池查找
         pthread_mutex_lock(&state_mutex_);
         sessions_[session->id_]=session;
         pthread_mutex_unlock(&state_mutex_);
-
-        //注册到 epoll
-        epoll_.add(fd,EPOLLIN,session);
     }
 }
 
@@ -308,31 +315,28 @@ bool Server::read_client(Session* session)
     while (true) {
         ssize_t n=recv(session->fd(),buf,sizeof(buf),0);
 
-        if(n>0){
-            //追加到输入缓冲区
-            session->inbuf_.append(buf,static_cast<size_t>(n));
+        if (n > 0) {
+            std::string& line = session->inbuf_;
+            for (ssize_t i = 0; i < n; ++i) {
+                if (buf[i] == '\n') {
+                    // 和 read_line 一样接受 LF 与 CRLF，包括分次收到的 CR 和 LF。
+                    if (!line.empty() && line[line.size() - 1] == '\r') {
+                        line.erase(line.size() - 1);
+                    }
+                    enqueue_request(session, line);
+                    line.clear();
+                } else if (line.size() < kMaxLineBytes + 2) {
+                    // 多留两字节，超长行即使去掉末尾 CR 仍会由解析器按序报错。
+                    // 丢弃其余字节直到 LF，下一行可继续使用同一连接。
+                    line.push_back(buf[i]);
+                }
+            }
             continue;
         }
         if (n==0)return false;                          //客户端关闭连接
         if (errno==EINTR) continue;
         if (errno==EAGAIN||errno==EWOULDBLOCK)break;    //读完了,等待下一次epoll通知
         return false;                                   //读取错误
-    }
-
-    //从输入缓冲区中拆出所有完整行
-    while (true) {
-        size_t p=session->inbuf_.find('\n');
-
-        if(p==std::string::npos){
-            //没有完整行,防止无限增长
-            if (session->inbuf_.size() > 4096)return false;
-            break;
-        }
-
-        std::string line=session->inbuf_.substr(0,p);
-        session->inbuf_.erase(0,p+1);
-
-        enqueue_request(session, line);
     }
 
     return true;
@@ -485,7 +489,7 @@ void Server::process_session(uint64_t id)
 //         //客户端地址信息
 //         struct sockaddr_in client_address;
 //         socklen_t client_address_length=sizeof(client_address);
-        
+
 //         //阻塞连接，创建客户端套接字描述符
 //         int client_fd=accept(listen_fd,
 //                             (struct sockaddr*)&client_address,
