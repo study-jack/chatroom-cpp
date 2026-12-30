@@ -1,170 +1,176 @@
 #include "server/epoll/epoll.hpp"
 
+#include <sys/epoll.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+#include <vector>
 
-//
 namespace chatroom {
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. ¹¹Ôì epoll ½Ó¿Ú¶ÔÏó
- * ²ÎÊı£º
- *   ÎŞ
- * ·µ»ØÖµ£º
- *   ÎŞ
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. æ„é€  epoll æ¥å£å¯¹è±¡
+ * å‚æ•°ï¼š
+ *   æ— 
+ * è¿”å›å€¼ï¼š
+ *   æ— 
  */
 Epoll::Epoll()
 {
-    epoll_fd_=-1;
-    // TODO: ³õÊ¼»¯ epoll ¶ÔÏó
+    epoll_fd_ = -1;
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. ÊÍ·Å epoll ¶ÔÏó
- * ²ÎÊı£º
- *   ÎŞ
- * ·µ»ØÖµ£º
- *   ÎŞ
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. é‡Šæ”¾ epoll å¯¹è±¡
+ * å‚æ•°ï¼š
+ *   æ— 
+ * è¿”å›å€¼ï¼š
+ *   æ— 
  */
 Epoll::~Epoll()
 {
-    if(epoll_fd_>0){
-    close();
+    if (epoll_fd_ >= 0) {
+        close();
     }
-    // TODO: ¹Ø±Õ epoll ÎÄ¼şÃèÊö·û
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. ´´½¨ epoll ÎÄ¼şÃèÊö·û
- * ²ÎÊı£º
- *   ÎŞ
- * ·µ»ØÖµ£º
- *   ³É¹¦·µ»Ø true£¬Ê§°Ü·µ»Ø false
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. åˆ›å»º epoll æ–‡ä»¶æè¿°ç¬¦
+ * å‚æ•°ï¼š
+ *   æ— 
+ * è¿”å›å€¼ï¼š
+ *   æˆåŠŸè¿”å› trueï¼Œå¤±è´¥è¿”å› false
  */
 bool Epoll::create()
 {
-     epoll_fd_=epoll_create(1);
-    if(epoll_fd_>0){
+    if (epoll_fd_ >= 0) {
+        close();
+    }
+
+    epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
+    if (epoll_fd_ >= 0) {
         return true;
     }
-    // TODO: µ÷ÓÃ epoll_create/epoll_create1
     return false;
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. Ìí¼Ó±»¼àÌıµÄ fd
- * ²ÎÊı£º
- *   fd Òª¼àÌıµÄÃèÊö·û
- *   events ÊÂ¼şÑÚÂë
- *   data ÊÂ¼ş¸½¼ÓÊı¾İ
- * ·µ»ØÖµ£º
- *   ³É¹¦·µ»Ø true£¬Ê§°Ü·µ»Ø false
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. æ·»åŠ è¢«ç›‘å¬çš„ fd
+ * å‚æ•°ï¼š
+ *   fd è¦ç›‘å¬çš„æè¿°ç¬¦
+ *   events äº‹ä»¶æ©ç 
+ *   data äº‹ä»¶é™„åŠ æ•°æ®
+ * è¿”å›å€¼ï¼š
+ *   æˆåŠŸè¿”å› trueï¼Œå¤±è´¥è¿”å› false
  */
 bool Epoll::add(int fd, unsigned int events, void* data)
 {
-    struct epoll_event ev{};
-    ev.events=events;
-    ev.data.ptr=data;
-    if(epoll_ctl(epoll_fd_,EPOLL_CTL_ADD,fd,&ev)==0){
+    struct epoll_event ev;
+    memset(&ev,0,sizeof(ev));
+    ev.events = events;
+    ev.data.ptr =data;
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &ev) == 0) {
         return true;
     }
-    // TODO: µ÷ÓÃ epoll_ctl(EPOLL_CTL_ADD)
     return false;
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. ĞŞ¸ÄÒÑ¼àÌıµÄ fd
- * ²ÎÊı£º
- *   fd ÒªĞŞ¸ÄµÄÃèÊö·û
- *   events ÊÂ¼şÑÚÂë
- *   data ÊÂ¼ş¸½¼ÓÊı¾İ
- * ·µ»ØÖµ£º
- *   ³É¹¦·µ»Ø true£¬Ê§°Ü·µ»Ø false
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. ä¿®æ”¹å·²ç›‘å¬çš„ fd
+ * å‚æ•°ï¼š
+ *   fd è¦ä¿®æ”¹çš„æè¿°ç¬¦
+ *   events äº‹ä»¶æ©ç 
+ *   data äº‹ä»¶é™„åŠ æ•°æ®
+ * è¿”å›å€¼ï¼š
+ *   æˆåŠŸè¿”å› trueï¼Œå¤±è´¥è¿”å› false
  */
 bool Epoll::modify(int fd, unsigned int events, void* data)
 {
-    struct epoll_event ev{};
-    ev.events=events;
-    ev.data.ptr=data;
-    if(epoll_ctl(epoll_fd_,EPOLL_CTL_MOD,fd,&ev)==0){
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = events;
+    ev.data.ptr = data;
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) == 0) {
         return true;
     }
-    // TODO: µ÷ÓÃ epoll_ctl(EPOLL_CTL_MOD)
     return false;
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. ÒÆ³ıÒÑ¼àÌıµÄ fd
- * ²ÎÊı£º
- *   fd ÒªÒÆ³ıµÄÃèÊö·û
- * ·µ»ØÖµ£º
- *   ³É¹¦·µ»Ø true£¬Ê§°Ü·µ»Ø false
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. ç§»é™¤å·²ç›‘å¬çš„ fd
+ * å‚æ•°ï¼š
+ *   fd è¦ç§»é™¤çš„æè¿°ç¬¦
+ * è¿”å›å€¼ï¼š
+ *   æˆåŠŸè¿”å› trueï¼Œå¤±è´¥è¿”å› false
  */
 bool Epoll::remove(int fd)
 {
-    if(epoll_ctl(epoll_fd_,EPOLL_CTL_DEL,fd,nullptr)==0){
+    if (epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, NULL) == 0) {
         return true;
     }
-    // TODO: µ÷ÓÃ epoll_ctl(EPOLL_CTL_DEL)
     return false;
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. µÈ´ı epoll ÊÂ¼ş
- * ²ÎÊı£º
- *   events Êä³öÊÂ¼şÊı×é
- *   max_events Êä³öÊı×éÈİÁ¿
- *   timeout_ms µÈ´ıºÁÃëÊı
- * ·µ»ØÖµ£º
- *   ¾ÍĞ÷ÊÂ¼şÊıÁ¿£»Ê§°Ü·µ»Ø¸ºÊı
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. ç­‰å¾… epoll äº‹ä»¶
+ * å‚æ•°ï¼š
+ *   events è¾“å‡ºäº‹ä»¶æ•°ç»„
+ *   max_events è¾“å‡ºæ•°ç»„å®¹é‡
+ *   timeout_ms ç­‰å¾…æ¯«ç§’æ•°
+ * è¿”å›å€¼ï¼š
+ *   å°±ç»ªäº‹ä»¶æ•°é‡ï¼›å¤±è´¥è¿”å›è´Ÿæ•°
  */
 int Epoll::wait(EpollEvent* events, int max_events, int timeout_ms)
 {
-    std::vector<struct epoll_event> raw(max_events);
-    if (epoll_fd_ < 0 || events == nullptr || max_events <= 0) {
-    errno = EINVAL;
-    return -1;
-}
-    int num=epoll_wait(epoll_fd_,raw.data(),max_events,timeout_ms);
-    if(num>=0){
-        for(int i=0;i<num;i++){
-            events[i].events=raw[i].events;
-            events[i].data=raw[i].data.ptr;
-        }
-        return num;
+    if (epoll_fd_ < 0 || events == NULL || max_events <= 0) {
+        errno = EINVAL;
+        return -1;
     }
-    // TODO: µ÷ÓÃ epoll_wait
-    return -1;
+
+    std::vector<struct epoll_event> raw(static_cast<size_t>(max_events));
+    int num = epoll_wait(epoll_fd_, &raw[0], max_events, timeout_ms);
+    if (num < 0) {
+        return -1;
+    }
+
+    for (int i = 0; i < num; ++i) {
+        events[i].events =raw[i].events;
+        events[i].data = raw[i].data.ptr;
+    }
+    return num;
 }
 
 /*
- * ¸ºÔğÈË£ººì³¾²»È»
- * ¹¦ÄÜ£º
- *   1. ¹Ø±Õ epoll ÎÄ¼şÃèÊö·û
- * ²ÎÊı£º
- *   ÎŞ
- * ·µ»ØÖµ£º
- *   ÎŞ
+ * è´Ÿè´£äººï¼šçº¢å°˜ä¸ç„¶
+ * åŠŸèƒ½ï¼š
+ *   1. å…³é—­ epoll æ–‡ä»¶æè¿°ç¬¦
+ * å‚æ•°ï¼š
+ *   æ— 
+ * è¿”å›å€¼ï¼š
+ *   æ— 
  */
 void Epoll::close()
 {
-    if(epoll_fd_>=0){
-    ::close(epoll_fd_);
-    epoll_fd_=-1;
+    if (epoll_fd_ >= 0) {
+        ::close(epoll_fd_);
+        epoll_fd_ = -1;
     }
-    // TODO: close epoll_fd_
 }
 
 }  // namespace chatroom
+
